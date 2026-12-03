@@ -177,8 +177,37 @@ class ApiReflector;
         MIRO_FOR_EACH_WITH(MIRO_REFLECT_API_FIELD, r, __VA_ARGS__)                  \
     }
 
+// The byte offset of `field` in `Self`, or empty when the field cannot be
+// packed. offsetof is only defined for a standard-layout Self, so any
+// other Self gets no offsets.
+#define MIRO_PACKED_FIELD_OFFSET(Self, field)                                       \
+    []() -> std::optional<std::size_t>                                              \
+    {                                                                               \
+        if constexpr (Miro::Detail::CanBePackedMember<decltype(Self::field)>        \
+                      && std::is_standard_layout_v<Self>)                           \
+        {                                                                           \
+            if constexpr (std::is_member_object_pointer_v<decltype(&Self::field)>)  \
+                return offsetof(Self, field);                                       \
+            else                                                                    \
+                return std::nullopt;                                                \
+        }                                                                           \
+        else                                                                        \
+        {                                                                           \
+            return std::nullopt;                                                    \
+        }                                                                           \
+    }()
+
+#define MIRO_DESCRIBE_FIELD_NAMED(Self, field, key)                                 \
+    , Miro::Detail::describeField<decltype(Self::field)>(                           \
+          key, MIRO_PACKED_FIELD_OFFSET(Self, field))
+
+#define MIRO_DESCRIBE_FIELD(Self, field)                                            \
+    MIRO_DESCRIBE_FIELD_NAMED(Self, field, #field)
+
 // The field list MIRO_REFLECT emits beside reflect(), from which
 // PackedStruct.h decides at compile time whether the type is packable.
+// For Vec3's MIRO_REFLECT(x, y, z) it is three entries of key, type and
+// byte offset: ("x", float, 0), ("y", float, 4), ("z", float, 8).
 // getMiroFieldListOwner() names the class that wrote the list, so a
 // derived class doesn't pass for its base.
 #define MIRO_FIELD_LIST_FROM(describedFields)                                       \

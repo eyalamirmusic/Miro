@@ -17,6 +17,19 @@
 // Everything here is decided at compile time from the field list that
 // MIRO_REFLECT emits, or that MIRO_PACKED declares for a type with a
 // hand-written reflect().
+//
+//   struct Vec3     { float x, y, z;                MIRO_REFLECT(x, y, z) };
+//   struct Keyframe { double time; Vec3 position;   MIRO_REFLECT(time, position) };
+//   struct Label    { std::string text; float size; MIRO_REFLECT(text, size) };
+//
+// Vec3 and Keyframe are packable; Label is not, because of the string.
+// A reflector offered a std::vector<Keyframe> gets the elements' bytes,
+// sizeof(Keyframe), and one row per number in a Keyframe:
+//
+//   time        double  offset 0
+//   position.x  float   offset 8
+//   position.y  float   offset 12
+//   position.z  float   offset 16
 
 namespace Miro
 {
@@ -181,6 +194,10 @@ constexpr void appendFlattenedFields(List& list,
                                      FlattenedFieldPath& prefix,
                                      std::size_t baseOffset);
 
+// Adds the rows for one field. A number adds one row. A nested struct adds
+// its own fields' rows, each with this field's name in front of its path
+// and this field's offset added to its own: Keyframe's `position` adds
+// position.x at 8 + 0, position.y at 8 + 4 and position.z at 8 + 8.
 template <typename Member, typename List>
 constexpr void appendFlattenedField(List& list,
                                     FlattenedFieldPath& prefix,
@@ -209,6 +226,8 @@ constexpr void appendFlattenedFields(List& list,
                getFieldDescriptions<T>());
 }
 
+// A constexpr array needs its size up front, so the rows are counted
+// first (countFlattenedFields) and then filled in.
 template <typename T>
 constexpr auto flattenFields()
 {
@@ -251,30 +270,3 @@ PackedStructArrayRef makePackedStructArrayRef(std::span<T> elements)
 
 } // namespace Detail
 } // namespace Miro
-
-// The byte offset of `field` in `Self`, or empty when the field cannot be
-// packed. offsetof is only defined for a standard-layout Self, so any
-// other Self gets no offsets.
-#define MIRO_PACKED_FIELD_OFFSET(Self, field)                                       \
-    []() -> std::optional<std::size_t>                                              \
-    {                                                                               \
-        if constexpr (Miro::Detail::CanBePackedMember<decltype(Self::field)>        \
-                      && std::is_standard_layout_v<Self>)                           \
-        {                                                                           \
-            if constexpr (std::is_member_object_pointer_v<decltype(&Self::field)>)  \
-                return offsetof(Self, field);                                       \
-            else                                                                    \
-                return std::nullopt;                                                \
-        }                                                                           \
-        else                                                                        \
-        {                                                                           \
-            return std::nullopt;                                                    \
-        }                                                                           \
-    }()
-
-#define MIRO_DESCRIBE_FIELD_NAMED(Self, field, key)                                 \
-    , Miro::Detail::describeField<decltype(Self::field)>(                           \
-          key, MIRO_PACKED_FIELD_OFFSET(Self, field))
-
-#define MIRO_DESCRIBE_FIELD(Self, field)                                            \
-    MIRO_DESCRIBE_FIELD_NAMED(Self, field, #field)
