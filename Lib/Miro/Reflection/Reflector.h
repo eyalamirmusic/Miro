@@ -423,6 +423,42 @@ struct PrimitiveRef
     StorageType storageType = StorageType::Bool;
 };
 
+// A contiguous array of numbers handed to a reflector in one call.
+// Saving: the span holds the elements to write. Loading: the container
+// was already resized to arraySize(), and the span is filled in place.
+struct PackedArrayRef
+{
+    using Variant = std::variant<std::span<std::int8_t>,
+                                 std::span<std::uint8_t>,
+                                 std::span<std::int16_t>,
+                                 std::span<std::uint16_t>,
+                                 std::span<std::int32_t>,
+                                 std::span<std::uint32_t>,
+                                 std::span<std::int64_t>,
+                                 std::span<std::uint64_t>,
+                                 std::span<float>,
+                                 std::span<double>>;
+
+    Variant data;
+};
+
+enum class VisitResult
+{
+    handled,
+    declined
+};
+
+// One contiguous block offered to a reflector whole. More kinds may be
+// added to the variant later, so a reflector asks for the kind it takes
+// with std::get_if and declines when that is null, never an exhaustive
+// std::visit, which would stop compiling when a kind is added.
+struct BlockRef
+{
+    using Variant = std::variant<PackedArrayRef>;
+
+    Variant data;
+};
+
 // A Reflector represents exactly one slot in a tree. Configuration
 // (mode, shape, schema, nullable) is committed at construction time
 // via Options and stored in the base — most queries are non-virtual.
@@ -458,6 +494,13 @@ public:
     virtual void visit(PrimitiveRef ref) = 0;
     virtual void writeNull() = 0;
     virtual ValueKind kind() const = 0;
+
+    // Return handled to take the whole block at once; the default declines,
+    // and the caller then walks the elements one by one.
+    virtual VisitResult tryVisit(BlockRef /*block*/)
+    {
+        return VisitResult::declined;
+    }
 
     // Refines ValueKind::Number for a format that stores an exact
     // integer apart from a double, the way the JSON layer does. Only a

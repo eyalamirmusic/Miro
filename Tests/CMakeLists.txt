@@ -16,6 +16,9 @@ nano_add_executable(MiroTests SOURCES
         JsonOptionsTests.cpp
         XmlTests.cpp
         ReflectorTests.cpp
+        PackedArrayTests.cpp
+        BinaryFileTests.cpp
+        PackedOptInTests.cpp
         TypeIdTests.cpp
         XmlReflectorTests.cpp
         CommandTableTests.cpp
