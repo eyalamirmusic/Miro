@@ -43,6 +43,7 @@ nano_add_executable(MiroTests SOURCES
         VisitObjectTests.cpp
         PrimitiveStorageTests.cpp
         ReflectableConceptTests.cpp
+        BinaryReflectorTests.cpp
         PublicHeaders/JsonHeaderTests.cpp
         PublicHeaders/UnicodeHeaderTests.cpp
         PublicHeaders/ReflectHeaderTests.cpp
