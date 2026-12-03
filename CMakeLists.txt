@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.31)
+
+# Miro uses no C++20 modules. Left on, a newer CMake also builds the
+# standard library module from the host's sources, which an Android NDK
+# cross build cannot compile.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 project(Miro)
 
 set(CMAKE_CXX_STANDARD 20)
