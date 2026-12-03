@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NumericConvert.h"
 #include "Omittable.h"
 #include "Reflector.h"
 #include "TypeName.h"
@@ -322,8 +323,16 @@ void reflectValue(Reflector& ref, T& value)
     auto before = wide;
     ref.visit(PrimitiveRef::narrowed(wide, value));
 
-    if (wide != before)
+    if (wide == before)
+        return;
+
+    // A uint64 travels as its int64 bit pattern, so a value past
+    // INT64_MAX arrives negative and must be reinterpreted, not refused.
+    // Every narrower type takes the loaded value only if it fits.
+    if constexpr (std::is_unsigned_v<T> && sizeof(T) == sizeof(std::int64_t))
         value = static_cast<T>(wide);
+    else if (!convertNumber(wide, value))
+        ref.reportRefusedValue();
 }
 
 // Compared bit for bit, so a NaN left as it was counts as unchanged.
@@ -335,8 +344,11 @@ void reflectValue(Reflector& ref, T& value)
     auto before = std::bit_cast<std::uint64_t>(wide);
     ref.visit(PrimitiveRef::narrowed(wide, value));
 
-    if (std::bit_cast<std::uint64_t>(wide) != before)
-        value = static_cast<T>(wide);
+    if (std::bit_cast<std::uint64_t>(wide) == before)
+        return;
+
+    if (!convertNumber(wide, value))
+        ref.reportRefusedValue();
 }
 
 // A reflectable struct's walk once visitObject has declined it: the
