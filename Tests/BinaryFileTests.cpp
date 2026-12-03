@@ -41,6 +41,18 @@ struct Mesh
     std::vector<Vec3> positions;
 };
 
+// Which arrays are handed over whole is decided per element type, at
+// compile time. A Mesh holds a string and two vectors, so its bytes cannot
+// be copied as a block: a std::vector<Mesh> is walked one mesh at a time,
+// and only the number arrays inside each mesh are packed.
+static_assert(Detail::PackableElement<float>);
+static_assert(Detail::PackableStruct<Vec3>);
+static_assert(!Detail::PackableElement<Mesh>);
+static_assert(!Detail::PackableStruct<Mesh>);
+static_assert(!Detail::PackableElement<std::string>);
+static_assert(!Detail::PackableElement<std::vector<float>>);
+static_assert(!Detail::PackableStruct<std::vector<float>>);
+
 struct BinaryFile
 {
     std::vector<std::byte> bytes;
@@ -319,6 +331,58 @@ auto meshWithoutPackedHooksIsLarger = test(
     loadFromDisk(path, loaded, PackedHooks::ignored);
 
     check(loaded == saved);
+};
+
+auto vectorOfMeshesRoundTripsThroughDisk = test(
+    "Binary file: a vector of meshes loads back equal, each mesh's arrays one block") =
+    []
+{
+    auto path = std::string {"MiroBinaryFileTests-meshes.bin"};
+    auto saved = std::vector<Mesh> {makeMesh(), Mesh {}, makeMesh()};
+    saved.back().name = "water";
+    saved.back().positions.pop_back();
+
+    auto written = saveToDisk(path, saved, PackedHooks::used);
+
+    constexpr auto arraysPerMesh = std::size_t {2};
+    check(written.packedArrayCalls == saved.size());
+    check(written.packedStructArrayCalls == saved.size());
+    check(written.elementVisits == saved.size());
+
+    auto loaded = std::vector<Mesh> {};
+    auto read = loadFromDisk(path, loaded, PackedHooks::used);
+
+    check(read.bytes.size() == written.bytes.size());
+    check(read.readPosition == read.bytes.size());
+    check(read.packedArrayCalls + read.packedStructArrayCalls
+          == saved.size() * arraysPerMesh);
+    check(loaded == saved);
+};
+
+auto nestedAndStringVectorsRoundTrip = test(
+    "Binary file: vectors of vectors and of strings are walked, never packed") = []
+{
+    auto path = std::string {"MiroBinaryFileTests-nested.bin"};
+    auto savedRows = std::vector<std::vector<float>> {{1.0f, 2.0f}, {}, {3.0f}};
+    auto written = saveToDisk(path, savedRows, PackedHooks::used);
+
+    check(written.packedArrayCalls == savedRows.size());
+    check(written.elementVisits == savedRows.size());
+
+    auto loadedRows = std::vector<std::vector<float>> {};
+    loadFromDisk(path, loadedRows, PackedHooks::used);
+    check(loadedRows == savedRows);
+
+    auto savedNames = std::vector<std::string> {"terrain", "", "water"};
+    auto writtenNames = saveToDisk(path, savedNames, PackedHooks::used);
+
+    check(writtenNames.packedArrayCalls == 0);
+    check(writtenNames.packedStructArrayCalls == 0);
+    check(writtenNames.elementVisits == savedNames.size());
+
+    auto loadedNames = std::vector<std::string> {};
+    loadFromDisk(path, loadedNames, PackedHooks::used);
+    check(loadedNames == savedNames);
 };
 
 } // namespace
