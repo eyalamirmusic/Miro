@@ -96,6 +96,24 @@ struct PolymorphicAccess<OwningPointer<Base>>
     }
 };
 
+template <typename Value>
+inline constexpr bool isOwningPointer = false;
+
+template <typename T>
+inline constexpr bool isOwningPointer<OwningPointer<T>> = true;
+
+// Loading into an OwningPointer<Shape> does `new Circle`, so the reflector
+// is first asked to approve sizeof(Circle) bytes. A std::variant<Circle,
+// Square> holds the Circle inside itself, allocates nothing, and is not asked.
+template <typename Value, typename T>
+bool approveAlternativeAllocation(Reflector& ref)
+{
+    if constexpr (isOwningPointer<Value>)
+        return ref.approveElementAllocation(1, sizeof(T));
+    else
+        return true;
+}
+
 } // namespace Miro::Detail
 
 namespace Miro
@@ -141,7 +159,8 @@ public:
         }
         else
         {
-            if (tag == loadedTag)
+            if (tag == loadedTag
+                && Detail::approveAlternativeAllocation<Value, T>(ref))
             {
                 auto& slot =
                     Detail::PolymorphicAccess<Value>::template assign<T>(value);
