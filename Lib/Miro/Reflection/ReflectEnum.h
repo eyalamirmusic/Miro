@@ -223,8 +223,10 @@ std::int64_t enumToNumber(T value)
     return static_cast<std::int64_t>(static_cast<std::underlying_type_t<T>>(value));
 }
 
-// Nothing when the number doesn't fit the underlying type. A number that
-// fits but names no enumerator loads as it is, so such a value round-trips.
+// Nothing when the number doesn't fit the underlying type: 999 into an
+// enum stored as std::uint8_t is refused, where a cast would give 231. A
+// number that fits but names no enumerator loads as it is, so such a value
+// round-trips.
 template <typename T>
     requires std::is_enum_v<T>
 std::optional<T> enumFromNumber(std::int64_t numeric)
