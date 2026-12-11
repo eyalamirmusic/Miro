@@ -1,5 +1,15 @@
 set(CMAKE_FOLDER Tests)
 
+# The test runners execute under Node (CMake's emulator for Emscripten).
+# Give them a roomier fixed heap than the 16 MB default (growth is slow
+# with pthreads) and the host file system, so the codegen tests can write
+# and read real files. A test that blocks on a worker can't wait for the
+# lazy thread start, so a few workers are started up front.
+if (EMSCRIPTEN)
+    add_link_options(-sINITIAL_MEMORY=64MB -sNODERAWFS=1
+            -sPTHREAD_POOL_SIZE=4)
+endif ()
+
 find_package(NanoTest REQUIRED)
 
 nano_add_executable(MiroTests SOURCES
@@ -16,6 +26,7 @@ nano_add_executable(MiroTests SOURCES
         JsonOptionsTests.cpp
         XmlTests.cpp
         ReflectorTests.cpp
+        TypeIdTests.cpp
         XmlReflectorTests.cpp
         CommandTableTests.cpp
         CommandExportTests.cpp
@@ -38,6 +49,9 @@ nano_add_executable(MiroTests SOURCES
         RawJsonTests.cpp
         OmittableTests.cpp
         DescriptionTests.cpp
+        AttributeTests.cpp
+        VisitObjectTests.cpp
+        PrimitiveStorageTests.cpp
         ReflectableConceptTests.cpp
         PublicHeaders/JsonHeaderTests.cpp
         PublicHeaders/UnicodeHeaderTests.cpp
@@ -60,5 +74,13 @@ nano_add_executable(MiroRecursionTests SOURCES
         TARGETS Miro)
 
 target_link_libraries(MiroRecursionTests PRIVATE miro_warnings)
+
+# Replaces the global operator new to count allocations, so it gets an
+# executable of its own rather than disturbing every other test.
+nano_add_executable(MiroAttributeAllocationTests SOURCES
+        AttributeAllocationTests.cpp
+        TARGETS Miro)
+
+target_link_libraries(MiroAttributeAllocationTests PRIVATE miro_warnings)
 
 add_subdirectory(Benchmark)

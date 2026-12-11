@@ -5,12 +5,15 @@
 #include "TypeName.h"
 
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -167,12 +170,21 @@ struct IsVariant<EA::Variant<Ts...>> : std::true_type
 };
 
 // Raw JSON slots carry their structure in the value, not in the C++
-// type, so they classify as Shape::Raw. Specialized in ReflectJson.h
-// (for Miro::Json::Value and anything derived from it, e.g. Json::Any)
-// where Value is a complete type — this header only forward-declares
-// it, so it stays free of the JSON layer.
+// type, so they classify as Shape::Raw: Miro::Json::Value and anything
+// derived from it, e.g. Json::Any. The specialization sits beside the
+// primary so no translation unit can instantiate shapeOf without it
+// (one that did would classify Json::Value as Primitive, an ODR clash
+// the linker settles by picking a weak copy). is_base_of needs only the
+// derived type complete, so the forward-declared Value is enough and
+// this header stays free of the JSON layer.
 template <typename T, typename = void>
 struct IsRawJson : std::false_type
+{
+};
+
+template <typename T>
+struct IsRawJson<T, std::enable_if_t<std::is_base_of_v<Json::Value, T>>>
+    : std::true_type
 {
 };
 
@@ -208,27 +220,27 @@ consteval Shape shapeOf()
 }
 
 // Build child Options from a parent's Options. mode, schema and the
-// custom payload inherit (the plain copy of `parent` carries them);
-// shape, nullable and omittable are decided by the value type T. Not
-// constexpr: Options now holds a std::string (CustomOptions), and this
-// is only ever evaluated at runtime while spawning a child reflector.
+// custom payload inherit (the plain copy of `parent` carries them — the
+// payload by pointer, so nothing is allocated); shape, nullable and
+// omittable are decided by the value type T.
 template <typename T>
-Options childOptionsFor(const Options& parent)
+constexpr Options childOptionsFor(const Options& parent)
 {
     auto opts = parent;
     opts.shape = shapeOf<T>();
     opts.nullable = isOptional<T>();
     opts.omittable = isOmittable<T>();
-    opts.description = {};
     return opts;
 }
 
 // Build top-level Options for a fresh root reflector reflecting T. The
-// custom payload defaults to empty; the JSON/XML entry points pass the
+// custom payload defaults to none; the JSON/XML entry points pass the
 // caller-supplied CustomOptions here so it drills down to every child.
+// It must outlive every reflector built from these Options.
 template <typename T>
-Options
-    topLevelOptions(Mode mode, bool schema = false, const CustomOptions& custom = {})
+constexpr Options topLevelOptions(Mode mode,
+                                  bool schema = false,
+                                  const CustomOptions* custom = nullptr)
 {
     return Options {
         .mode = mode,
@@ -316,35 +328,61 @@ template <std::integral T>
 void reflectValue(Reflector& ref, T& value)
 {
     auto wide = static_cast<std::int64_t>(value);
-    ref.visit(wide);
-    value = static_cast<T>(wide);
+    auto before = wide;
+    ref.visit(PrimitiveRef::narrowed(wide, value));
+
+    if (wide != before)
+        value = static_cast<T>(wide);
 }
 
+// Compared bit for bit, so a NaN left as it was counts as unchanged.
 template <std::floating_point T>
     requires(!std::same_as<T, double>)
 void reflectValue(Reflector& ref, T& value)
 {
     auto wide = static_cast<double>(value);
-    ref.visit(wide);
-    value = static_cast<T>(wide);
+    auto before = std::bit_cast<std::uint64_t>(wide);
+    ref.visit(PrimitiveRef::narrowed(wide, value));
+
+    if (std::bit_cast<std::uint64_t>(wide) != before)
+        value = static_cast<T>(wide);
 }
 
-// Default fallback: a reflectable struct (member reflect() or external
-// `Miro::reflect(Reflector&, T&)` free function). The slot is already
-// committed as Object by the parent's atKey/atIndex via Options.shape,
-// so the dispatcher just runs the user's reflect.
+// A reflectable struct's walk once visitObject has declined it: the
+// beginNamedType announcement, then the user's own reflect.
 template <typename T>
-    requires AbleToReflect<T> && (!std::is_arithmetic_v<T>) && (!std::is_enum_v<T>)
-void reflectValue(Reflector& ref, T& value)
+void reflectObjectBody(Reflector& ref, T& value)
 {
     if constexpr (isNamedUserType<T>())
-        if (!ref.beginNamedType(TypeId {typeNameOf<T>(), qualifiedNameOf<T>()}))
+        if (!ref.beginNamedType(typeIdOf<T>()))
             return;
 
     if constexpr (HasReflectMember<T>)
         value.reflect(ref);
     else
         reflect(ref, value);
+}
+
+// The typed half of ObjectView::reflectInto.
+template <typename T>
+void reflectObjectErased(Reflector& ref, void* object)
+{
+    reflectObjectBody(ref, *static_cast<T*>(object));
+}
+
+// Default fallback: a reflectable struct (member reflect() or external
+// `Miro::reflect(Reflector&, T&)` free function). The slot is already
+// committed as Object by the parent's atKey/atIndex via Options.shape.
+// The reflector may claim the whole object through visitObject;
+// otherwise the dispatcher runs the user's reflect.
+template <typename T>
+    requires AbleToReflect<T> && (!std::is_arithmetic_v<T>) && (!std::is_enum_v<T>)
+void reflectValue(Reflector& ref, T& value)
+{
+    if (ref.visitObject(ObjectView::of(value)))
+        return;
+
+    reflectObjectBody(ref, value);
 }
 
 // "The dispatcher knows how to reflect a T." Spelled unqualified from
@@ -356,6 +394,32 @@ void reflectValue(Reflector& ref, T& value)
 template <typename T>
 concept HasReflectValue =
     requires(Reflector& ref, T& value) { reflectValue(ref, value); };
+
+// The typed half of AttributeRef::reflectInto. Reflects a copy, so the
+// attribute itself stays const whatever the parent's mode.
+template <typename A>
+void reflectAttributeInto(Reflector& parent,
+                          std::string_view key,
+                          const void* attribute)
+{
+    auto copy = *static_cast<const A*>(attribute);
+    parent[key](copy);
+}
+
+// Compile-time checks on one attribute A of a field of type T. A
+// function so a failure names A and T in the instantiation trace.
+template <typename T, typename A>
+consteval bool checkAttribute()
+{
+    static_assert(std::is_trivially_destructible_v<A>,
+                  "Miro field attributes must be trivially destructible, so "
+                  "passing one can never allocate. Hold text as a "
+                  "std::string_view, not a std::string.");
+    static_assert(AttributeAppliesTo<A, T>::value,
+                  "This attribute does not apply to this field type "
+                  "(see the Miro::AttributeAppliesTo specialization).");
+    return true;
+}
 
 } // namespace Miro::Detail
 
@@ -369,13 +433,63 @@ namespace Miro
 // Miro about a new primitive (e.g. juce::String) by adding a free
 // `reflectValue(Reflector&, T&)` overload in namespace `Miro` or in `T`'s
 // own namespace, even after <Miro/Miro.h> has been included.
-template <typename T>
-void Property::operator()(T& value)
+template <typename A>
+AttributeRef AttributeRef::of(const A& attribute)
 {
+    auto ref = AttributeRef {Detail::qualifiedNameOf<A>(), &attribute};
+
+    if constexpr (Detail::HasReflectValue<A> && std::is_copy_constructible_v<A>)
+        ref.reflectFn = &Detail::reflectAttributeInto<A>;
+
+    return ref;
+}
+
+template <typename T>
+ObjectView ObjectView::of(T& object)
+{
+    return {typeIdOf<T>(),
+            &object,
+            &Detail::reflectObjectErased<T>,
+            sizeof(T),
+            alignof(T)};
+}
+
+// Attributes cost nothing unless present: with an empty pack and no
+// doc() text this is exactly the old atKey + reflectValue. Otherwise
+// the views live in a stack array (doc() text first, as a Doc) and the
+// child slot gets one visitAttributes call before its value.
+template <typename T, typename... As>
+void Property::operator()(T& value, const As&... attributes)
+{
+    static_assert((Detail::checkAttribute<T, As>() && ...));
+
     using Detail::reflectValue;
-    auto childOpts = Detail::childOptionsFor<T>(reflector.options());
-    childOpts.description = description;
-    reflectValue(reflector.atKey(key, childOpts), value);
+    auto& child =
+        reflector.atKey(key, Detail::childOptionsFor<T>(reflector.options()));
+
+    if constexpr (sizeof...(As) == 0)
+    {
+        if (!description.empty())
+        {
+            auto doc = Doc {description};
+            auto refs = std::array {AttributeRef::of(doc)};
+            child.visitAttributes(refs);
+        }
+    }
+    else
+    {
+        auto doc = Doc {description};
+        auto refs =
+            std::array {AttributeRef::of(doc), AttributeRef::of(attributes)...};
+        auto view = std::span<const AttributeRef> {refs};
+
+        if (description.empty())
+            view = view.subspan(1);
+
+        child.visitAttributes(view);
+    }
+
+    reflectValue(child, value);
 }
 
 template <typename T>

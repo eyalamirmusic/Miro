@@ -1,11 +1,14 @@
 #pragma once
 
 #include "../Containers.h"
+#include "TypeName.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -13,18 +16,98 @@ namespace Miro
 {
 class Reflector;
 
+// Human-readable description. Two uses, one type:
+//  - the first field attribute: ref["city"](city, Miro::Doc {"..."})
+//    (Property::doc() is the older spelling of the same thing);
+//  - the trailing argument of any ApiReflector::command overload:
+//    r.command<&T::getWeather>(Miro::Doc {"Current weather for a city"});
+// Held by view. As a field attribute it lives only for the call; the
+// command descriptor copies it. Data reflectors ignore it; TypeTree
+// records a field's Doc as the slot's TypeNode::description.
+struct Doc
+{
+    std::string_view text;
+};
+
+// A non-owning, type-erased view of one field attribute, handed to
+// Reflector::visitAttributes and valid only for the duration of that
+// call. Attributes are arbitrary user types passed beside the value:
+//   ref["speed"](speed, Range {0.f, 10.f}, Unit::hertz);
+//
+// Identity is the attribute type's qualified name, compared as text —
+// never the address of a per-type static — so a host and a hot-reloaded
+// library, each with its own copy of any static, still agree on what a
+// Range is. (The flip side: two distinct types that print the same
+// qualified name, e.g. same-named types in anonymous namespaces of two
+// TUs, are indistinguishable.)
+struct AttributeRef
+{
+    // Defined in ReflectDispatch.h, which knows how to reflect A.
+    template <typename A>
+    static AttributeRef of(const A& attribute);
+
+    // The attribute as an A, or null when it is some other type.
+    template <typename A>
+    const A* as() const
+    {
+        if (typeName != Detail::qualifiedNameOf<A>())
+            return nullptr;
+
+        return static_cast<const A*>(value);
+    }
+
+    // False for an attribute Miro can't reflect (e.g. one holding a
+    // function pointer): a live reflector can still read it with as<>,
+    // but it can't be written out.
+    bool isReflectable() const { return reflectFn != nullptr; }
+
+    // Reflects a copy of the attribute as member `key` of `parent`,
+    // which must be an Object slot — the child's shape then comes from
+    // the attribute's own type, which only the typed side knows. A
+    // no-op when the attribute isn't reflectable.
+    void reflectInto(Reflector& parent, std::string_view key) const
+    {
+        if (reflectFn != nullptr)
+            reflectFn(parent, key, value);
+    }
+
+    std::string_view typeName;
+    const void* value = nullptr;
+    void (*reflectFn)(Reflector&, std::string_view, const void*) = nullptr;
+};
+
+// Compile-time customization point: may attribute A be attached to a
+// field of type T? Every combination is allowed by default. Specialize
+// it to reject a misuse at the call site, e.g.
+//   template <typename T>
+//   struct Miro::AttributeAppliesTo<Range, T>
+//   {
+//       static constexpr bool value = std::is_arithmetic_v<T>;
+//   };
+// T is the field's declared type (std::optional<float>, not float).
+template <typename A, typename T>
+struct AttributeAppliesTo
+{
+    static constexpr bool value = true;
+};
+
 struct Property
 {
     // Attaches a human-readable description to this field:
     //   ref["city"].doc("City and country")(city);
-    // The text travels to the child slot through Options::description,
-    // so it is held by view and must outlive the reflect() call —
-    // normally a string literal. Data reflectors ignore it; schema
-    // walkers (TypeTree) record it on the field's node.
+    // Same as passing Miro::Doc {"City and country"} as an attribute:
+    // operator() delivers it to the child slot as the first Doc
+    // attribute. Held by view, so it must outlive the reflect() call —
+    // normally a string literal.
     Property doc(std::string_view text) const { return {reflector, key, text}; }
 
-    template <typename T>
-    void operator()(T& value);
+    // Reflects `value` as member `key`. Any trailing arguments are
+    // attributes: the child slot sees them, in order, through one
+    // visitAttributes() call before the value itself is visited. They
+    // must be trivially destructible (so building them never allocates)
+    // and pass AttributeAppliesTo<A, T>.
+    template <typename T, typename... As>
+    void operator()(T& value, const As&... attributes);
 
     Reflector& reflector;
     std::string_view key;
@@ -75,7 +158,7 @@ enum class ValueKind
 
 // User-supplied, format-agnostic payload threaded verbatim through an
 // entire reflection walk. Seeded at the top-level toJSON/fromJSON (or
-// toXML/fromXML) call and copied unchanged from a parent reflector to
+// toXML/fromXML) call and shared unchanged by a parent reflector with
 // every child — so, unlike the per-child fields of Options, a value set
 // at the root is visible to every nested type's reflect() body via
 // reflector.customOptions(). Types that care can branch on it (e.g.
@@ -85,6 +168,9 @@ enum class ValueKind
 // machinery.
 struct CustomOptions
 {
+    // What customOptions() returns for a walk seeded without any.
+    static const CustomOptions& none();
+
     std::string tag {};
 };
 
@@ -93,7 +179,8 @@ struct CustomOptions
 // non-virtual reads. When a parent spawns a child via atKey/atIndex,
 // the dispatcher constructs the child's Options from the parent's —
 // mode, schema and custom propagate; shape, nullable and omittable are
-// set per-child based on the value type being reflected.
+// set per-child based on the value type being reflected. Trivially
+// copyable, so spawning a child copies a few words and never allocates.
 struct Options
 {
     Mode mode = Mode::Save;
@@ -109,15 +196,11 @@ struct Options
 
     bool schema = false;
 
-    // Propagated parent -> child unchanged (see CustomOptions).
-    CustomOptions custom {};
-
-    // Human-readable description of this slot, set by Property::doc().
-    // Per-child like `shape` — childOptionsFor clears it, so it never
-    // leaks into nested slots. Held by view: the text must outlive the
-    // reflect() call that supplied it (normally a string literal).
-    // Data reflectors ignore it; TypeTree copies it onto the TypeNode.
-    std::string_view description {};
+    // Propagated parent -> child unchanged (see CustomOptions). Borrowed:
+    // it points at the CustomOptions the walk was seeded with, which the
+    // entry point keeps alive for the whole walk. Null reads as
+    // CustomOptions::none().
+    const CustomOptions* custom = nullptr;
 };
 
 // The discriminator value of one alternative of an internally tagged
@@ -136,11 +219,67 @@ struct TagLiteral
 // generated output); `qualifiedName` is the compiler-derived full path
 // from `__PRETTY_FUNCTION__`/`__FUNCSIG__` (e.g. "Ns::Inner::Foo"),
 // stable per type and used as the dedup key when two types in different
-// namespaces happen to share a short name.
+// namespaces happen to share a short name. `hash` is a 64-bit hash of
+// `qualifiedName` — like the name, the same in every binary, so it is a
+// cheap key to compare or bucket on, with the name to settle a collision.
 struct TypeId
 {
+    friend constexpr bool operator==(const TypeId& lhs, const TypeId& rhs)
+    {
+        return lhs.hash == rhs.hash && lhs.qualifiedName == rhs.qualifiedName;
+    }
+
     std::string_view shortName;
     std::string_view qualifiedName;
+    std::uint64_t hash = 0;
+};
+
+// The TypeId Miro announces for T before reflecting its body. A custom
+// reflectValue that calls ref.beginNamedType itself uses this, so its
+// type is identified exactly as a MIRO_REFLECT type would be. A compile-
+// time constant: the names are worked out once per type (TypeNames<T>).
+template <typename T>
+constexpr TypeId typeIdOf()
+{
+    using Names = Detail::TypeNames<T>;
+    return {Names::unqualified, Names::qualified, Names::hash};
+}
+
+// A non-owning, type-erased view of one reflectable object, handed to
+// Reflector::visitObject and valid only for the duration of that call.
+// `instance` points at the live T (mutable in both modes: a loading
+// reflector may write through it). `reflect` walks it exactly as the
+// dispatch would have had visitObject declined — beginNamedType, then
+// the type's own reflect() body — into whatever reflector it is given,
+// which must be an Object-shaped slot. It never calls visitObject on
+// that reflector for the object itself, so a reflector can claim an
+// object and still walk it from inside its own visitObject. `size` and
+// `alignment` are sizeof(T) and alignof(T): the object occupies
+// [instance, instance + size).
+struct ObjectView
+{
+    // Defined in ReflectDispatch.h, which knows how to reflect T.
+    template <typename T>
+    static ObjectView of(T& object);
+
+    // The object as a T, or null when it is some other type. Compared
+    // by qualified name (hash first), like AttributeRef::as.
+    template <typename T>
+    T* as() const
+    {
+        if (type != typeIdOf<T>())
+            return nullptr;
+
+        return static_cast<T*>(instance);
+    }
+
+    void reflectInto(Reflector& target) const { reflect(target, instance); }
+
+    TypeId type;
+    void* instance = nullptr;
+    void (*reflect)(Reflector&, void*) = nullptr;
+    std::size_t size = 0;
+    std::size_t alignment = 0;
 };
 
 // One enumerator of an integer-valued enum (see Miro::EnumFormat): the
@@ -153,36 +292,135 @@ struct EnumEntry
     std::int64_t value = 0;
 };
 
+// The C++ type a primitive is stored as. Integers are named by width and
+// signedness, so `int` is Int32 and `long` is Int32 or Int64 by platform.
+enum class StorageType
+{
+    Bool,
+    Int8,
+    Int16,
+    Int32,
+    Int64,
+    UInt8,
+    UInt16,
+    UInt32,
+    UInt64,
+    Float,
+    Double,
+    LongDouble,
+    String
+};
+
+template <typename T>
+consteval StorageType storageTypeOf()
+{
+    if constexpr (std::is_same_v<T, bool>)
+        return StorageType::Bool;
+    else if constexpr (std::is_same_v<T, std::string>)
+        return StorageType::String;
+    else if constexpr (std::is_same_v<T, float>)
+        return StorageType::Float;
+    else if constexpr (std::is_same_v<T, double>)
+        return StorageType::Double;
+    else if constexpr (std::is_same_v<T, long double>)
+        return StorageType::LongDouble;
+    else
+    {
+        static_assert(std::is_integral_v<T> && sizeof(T) <= 8,
+                      "storageTypeOf: not a primitive Miro stores");
+
+        constexpr auto isSigned = std::is_signed_v<T>;
+
+        if constexpr (sizeof(T) == 1)
+            return isSigned ? StorageType::Int8 : StorageType::UInt8;
+        else if constexpr (sizeof(T) == 2)
+            return isSigned ? StorageType::Int16 : StorageType::UInt16;
+        else if constexpr (sizeof(T) == 4)
+            return isSigned ? StorageType::Int32 : StorageType::UInt32;
+        else
+            return isSigned ? StorageType::Int64 : StorageType::UInt64;
+    }
+}
+
 // First-class primitive handle. Constructs implicitly from any built-in
 // primitive — `ref.visit(myInt)` Just Works. To support a new primitive
 // type, add another constructor + variant alternative below (or provide
 // a free `makePrimitiveRef(T&)` overload and a templated constructor).
+//
+// `data` is what a reflector reads and writes: one of five wide types.
+// `storage` / `storageType` say where the value really lives. They match
+// `data` unless the dispatch narrowed the value: a float, or an integer
+// other than int / int64, is visited through a widened double / int64
+// copy, and `storage` then points at the field itself. A reflector that
+// works on memory (offsets, in-place reads) uses storage; everything
+// else keeps using data. On a load either may be written: the dispatch
+// copies the widened value back into the field only when it changed.
 struct PrimitiveRef
 {
     using Variant = std::variant<bool*, int*, double*, std::string*, std::int64_t*>;
 
     PrimitiveRef(bool& value)
         : data(&value)
+        , storage(&value)
+        , storageType(StorageType::Bool)
     {
     }
     PrimitiveRef(int& value)
         : data(&value)
+        , storage(&value)
+        , storageType(storageTypeOf<int>())
     {
     }
     PrimitiveRef(double& value)
         : data(&value)
+        , storage(&value)
+        , storageType(StorageType::Double)
     {
     }
     PrimitiveRef(std::string& value)
         : data(&value)
+        , storage(&value)
+        , storageType(StorageType::String)
     {
     }
     PrimitiveRef(std::int64_t& value)
         : data(&value)
+        , storage(&value)
+        , storageType(StorageType::Int64)
     {
     }
 
+    // `widened` is the copy a reflector reads and writes through data;
+    // `field` is the value it stands for.
+    template <typename Wide, typename T>
+    static PrimitiveRef narrowed(Wide& widened, T& field)
+    {
+        auto ref = PrimitiveRef {widened};
+        ref.storage = &field;
+        ref.storageType = storageTypeOf<T>();
+        return ref;
+    }
+
+    // True when data points at a widened copy rather than at storage.
+    bool isNarrowed() const
+    {
+        return std::visit([this](auto* value) { return value != storage; }, data);
+    }
+
+    // The stored value as a T, or null when it is stored as another type.
+    // Any T of the same StorageType matches (int and std::int32_t alike).
+    template <typename T>
+    T* storageAs() const
+    {
+        if (storageType != storageTypeOf<T>())
+            return nullptr;
+
+        return static_cast<T*>(storage);
+    }
+
     Variant data;
+    void* storage = nullptr;
+    StorageType storageType = StorageType::Bool;
 };
 
 // A Reflector represents exactly one slot in a tree. Configuration
@@ -204,7 +442,10 @@ public:
     Element operator[](std::size_t index);
 
     const Options& options() const { return opts; }
-    const CustomOptions& customOptions() const { return opts.custom; }
+    const CustomOptions& customOptions() const
+    {
+        return opts.custom != nullptr ? *opts.custom : CustomOptions::none();
+    }
     Mode mode() const { return opts.mode; }
     Shape shape() const { return opts.shape; }
     bool isSaving() const { return opts.mode == Mode::Save; }
@@ -232,6 +473,16 @@ public:
     // exactly how "this key is absent" is expressed.
     virtual void markPresent();
 
+    // Called by Property::operator() on the field's child slot, after
+    // the slot is spawned and before its value is visited, with the
+    // field's attributes in call order (a Property::doc() text arrives
+    // first, as a Doc). Never called for a field without attributes.
+    // The views are valid only during the call. The default ignores
+    // them — which is how a reflector says it doesn't support
+    // attributes; TypeTree keeps Doc as the description and every
+    // reflectable attribute as JSON.
+    virtual void visitAttributes(std::span<const AttributeRef> /*attributes*/) {}
+
     // Called by the dispatch right before invoking a reflectable type's
     // own reflect() body. `id` carries both the short and qualified C++
     // names. Reflectors that care about type identity (TypeScript
@@ -240,6 +491,21 @@ public:
     // same type is already being walked further up the chain, or when
     // the reflector has emitted a name reference instead of inlining.
     virtual bool beginNamedType(TypeId /*id*/) { return true; }
+
+    // Called by the dispatch for every reflectable object (a type with a
+    // member, external, MIRO_REFLECT or hand-written reflect — templates
+    // included), in Save and Load modes alike, before anything else is
+    // done with it: before beginNamedType and before its body. Returning
+    // true claims the object — the dispatch then does nothing more with
+    // it, so neither beginNamedType nor the body runs; the reflector has
+    // handled it (and can still walk it with ObjectView::reflectInto).
+    // Returning false carries on exactly as if the hook didn't exist.
+    // Not called for primitives, enums, variants, raw JSON, types with
+    // their own reflectValue, or containers themselves — but it is
+    // called for each reflectable element of a container. The default
+    // declines, so a reflector that doesn't override it pays one virtual
+    // call per object and nothing else.
+    virtual bool visitObject(const ObjectView& /*object*/) { return false; }
 
     // Called by the enum dispatcher in schema mode with the enum's
     // identity and the ordered list of valid enumerator names.

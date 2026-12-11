@@ -26,12 +26,6 @@
 namespace Miro::Detail
 {
 
-template <typename T>
-struct IsRawJson<T, std::enable_if_t<std::is_base_of_v<Json::Value, T>>>
-    : std::true_type
-{
-};
-
 // Json::Any binds to this overload through its Value base.
 void reflectValue(Reflector& ref, Json::Value& value);
 

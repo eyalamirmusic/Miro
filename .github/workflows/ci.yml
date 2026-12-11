@@ -44,7 +44,7 @@ jobs:
 
           - name: Windows Clang
             os: windows-latest
-            cmake_configure_args: -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+            clang_cl: x64
 
           - name: macOS Universal
             os: macos-26
@@ -79,6 +79,14 @@ jobs:
               -DANDROID_PLATFORM=android-24
             build_only: true
 
+          # WebAssembly through the newest emsdk. emcmake points CMake at
+          # Emscripten's toolchain file, which runs the test binaries under
+          # Node as the cross-compiling emulator, so ctest runs them as-is.
+          - name: Web (Emscripten)
+            os: ubuntu-latest
+            emscripten: true
+            cmake_wrapper: emcmake
+
     steps:
       - uses: actions/checkout@v4
 
@@ -89,6 +97,26 @@ jobs:
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
 
+      - name: Setup Emscripten
+        if: matrix.emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      # The clang-cl that ships inside Visual Studio, not whichever one is first
+      # on PATH. The image's standalone LLVM moves on its own schedule, and an
+      # MSVC STL newer than it refuses to compile (STL1000: "expected Clang 22
+      # or newer"). Visual Studio's own is the one its STL was released against.
+      # CMake takes CC and CXX as the compilers on a first configure.
+      - name: Use Visual Studio's clang-cl
+        if: matrix.clang_cl
+        run: |
+          $clang = "$env:VCINSTALLDIR\Tools\Llvm\${{ matrix.clang_cl }}\bin\clang-cl.exe"
+          if (-not (Test-Path $clang)) { throw "No clang-cl at $clang" }
+          & $clang --version
+          "CC=$clang" >> $env:GITHUB_ENV
+          "CXX=$clang" >> $env:GITHUB_ENV
+
       # The JSON number tests select a decimal-comma locale to prove the
       # parser and printer ignore LC_NUMERIC. Ubuntu runners ship only
       # C and en_US, so one has to be generated.
@@ -96,9 +124,12 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo locale-gen de_DE.UTF-8
 
+      - name: Print the CMake version
+        run: cmake --version
+
       - name: Configure
         run: >
-          cmake -B build
+          ${{ matrix.cmake_wrapper }} cmake -B build
           -G ${{ matrix.generator || 'Ninja' }}
           ${{ matrix.generator == 'Xcode' && ' ' || '-DCMAKE_BUILD_TYPE=Release' }}
           ${{ matrix.cmake_configure_args }}
