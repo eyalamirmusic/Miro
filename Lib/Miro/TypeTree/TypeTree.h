@@ -112,6 +112,17 @@ struct TypeNode
     };
     Vector<Field> fields;
 
+    // Union only: where the tag goes on the wire. Internal is
+    // `{"type": 2, ...fields}`, with `tagKey` naming the discriminator
+    // field. External is `{"Circle": {...}}`, one key naming the
+    // alternative; `tagKey` is unused.
+    enum class Tagging
+    {
+        Internal,
+        External,
+    };
+    Tagging tagging = Tagging::Internal;
+
     // Union only: the discriminator's field name, and one arm per
     // registered alternative. `tag` is the arm's literal spelling and
     // `tagIsString` whether it is quoted on the wire.
@@ -172,6 +183,9 @@ public:
     Reflector& beginTaggedAlternative(std::string_view tagKey,
                                       const TagLiteral& tag,
                                       Options childOpts) override;
+    void requirePolymorphicSupport(std::string_view) override {}
+    Reflector& beginPolymorphicAlternative(std::string_view tag,
+                                           Options childOpts) override;
 
     Reflector& atKey(std::string_view key, Options childOpts) override;
     Reflector& atIndex(std::size_t index, Options childOpts) override;
@@ -197,6 +211,11 @@ private:
     // Shared by the two visitEnum overrides: turns this slot into an
     // Enum node carrying the type's identity, with the value lists reset.
     void beginEnum(TypeId id);
+
+    // Shared by the two union hooks: throws std::logic_error when an
+    // earlier alternative of this union already uses the tag, since the
+    // later one could never be loaded.
+    void throwIfTagIsRepeated(std::string_view tag, bool tagIsString) const;
 };
 
 template <typename T>

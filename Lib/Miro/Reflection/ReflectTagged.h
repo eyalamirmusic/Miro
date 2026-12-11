@@ -7,10 +7,12 @@
 #include "ReflectPolymorphic.h"
 #include "Reflector.h"
 
+#include <array>
 #include <concepts>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <variant>
 
@@ -125,6 +127,32 @@ struct TagTypesAgree<First, Rest...>
                           && ...)>
 {
 };
+
+// The form a miroTag is compared in at compile time: a string tag as a
+// string_view, since `==` on two `const char*` compares the pointers.
+template <typename Tag>
+using TagComparisonForm = std::
+    conditional_t<std::convertible_to<Tag, std::string_view>, std::string_view, Tag>;
+
+// True when no two alternatives declare the same miroTag. Mixed tag
+// types are left to the TagTypesAgree assert, which reports them.
+template <typename... Ts>
+constexpr bool haveDistinctMiroTags()
+{
+    if constexpr (sizeof...(Ts) < 2 || !TagTypesAgree<Ts...>::value)
+    {
+        return true;
+    }
+    else
+    {
+        using FirstAlternative = std::tuple_element_t<0, std::tuple<Ts...>>;
+        using FirstTag = std::decay_t<decltype(FirstAlternative::miroTag)>;
+        using Form = TagComparisonForm<FirstTag>;
+
+        return areAllDistinct(
+            std::array<Form, sizeof...(Ts)> {Form(Ts::miroTag)...});
+    }
+}
 
 } // namespace Miro::Detail
 
@@ -316,6 +344,10 @@ struct Tagged
     static_assert(Detail::TagTypesAgree<Derived...>::value,
                   "All alternatives of a Tagged<> must declare miroTag with "
                   "the same type.");
+    static_assert(Detail::haveDistinctMiroTags<Derived...>(),
+                  "Two alternatives of a Miro::Tagged<> declare the same miroTag, "
+                  "so the second could never be loaded. Give each alternative "
+                  "its own miroTag.");
 
     Base* get() const { return value.get(); }
     Base* operator->() const { return value.get(); }
@@ -342,6 +374,10 @@ struct TaggedVariant
     static_assert(Detail::TagTypesAgree<Ts...>::value,
                   "All alternatives of a TaggedVariant<> must declare miroTag "
                   "with the same type.");
+    static_assert(Detail::haveDistinctMiroTags<Ts...>(),
+                  "Two alternatives of a Miro::TaggedVariant<> declare the same "
+                  "miroTag, so the second could never be loaded. Give each "
+                  "alternative its own miroTag.");
 
     template <typename T>
     bool holds() const

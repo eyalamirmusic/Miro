@@ -215,6 +215,73 @@ struct EchoArm
 
 using Echo = TaggedVariant<"type", EchoArm>;
 
+// Shares Button's miroTag; never put in a Tagged<> together with Button,
+// which would not compile.
+struct SecondButton
+{
+    static constexpr auto miroTag = 2;
+
+    std::string caption;
+
+    MIRO_REFLECT(caption)
+};
+
+struct SecondTextEvent
+{
+    static constexpr auto miroTag = "text";
+};
+
+struct SecondPingFrame
+{
+    static constexpr auto miroTag = Opcode::Ping;
+};
+
+static_assert(Detail::haveDistinctMiroTags<Button, SelectMenu>());
+static_assert(!Detail::haveDistinctMiroTags<Button, SelectMenu, SecondButton>());
+static_assert(Detail::haveDistinctMiroTags<TextEvent, ImageEvent>());
+static_assert(!Detail::haveDistinctMiroTags<TextEvent, SecondTextEvent>());
+static_assert(Detail::haveDistinctMiroTags<PingFrame, PongFrame>());
+static_assert(!Detail::haveDistinctMiroTags<PingFrame, SecondPingFrame>());
+static_assert(Detail::haveDistinctMiroTags<Button>());
+
+// A hand-written callback the compiler cannot check: two alternatives
+// registered under one tag.
+struct RepeatedTagComponent
+{
+    std::variant<Button, SecondButton> value;
+
+    void reflect(Reflector& ref)
+    {
+        reflectTagged(ref,
+                      "type",
+                      value,
+                      [](auto& d)
+                      {
+                          d.template alt<Button>(2);
+                          d.template alt<SecondButton>(2);
+                      });
+    }
+};
+
+// The same text as a number and as a string are different tags on the
+// wire, so this union is allowed.
+struct NumberAndStringTagComponent
+{
+    std::variant<Button, SecondButton> value;
+
+    void reflect(Reflector& ref)
+    {
+        reflectTagged(ref,
+                      "type",
+                      value,
+                      [](auto& d)
+                      {
+                          d.template alt<Button>(2);
+                          d.template alt<SecondButton>("2");
+                      });
+    }
+};
+
 } // namespace
 
 auto taggedIntTagSavesButton =
@@ -567,4 +634,29 @@ auto taggedUnsupportedReflectorThrows =
     }
 
     check(threw);
+};
+
+auto taggedRepeatedTagThrowsOnExport =
+    test("Tagged union: exporting a callback that repeats a tag throws") = []
+{
+    auto threw = false;
+    try
+    {
+        (void) TypeScript::toTypes<RepeatedTagComponent>();
+    }
+    catch (const std::logic_error& error)
+    {
+        threw = contains(error.what(), "\"2\"");
+    }
+
+    check(threw);
+};
+
+auto taggedNumberAndStringTagsAreDistinct =
+    test("Tagged union: a number tag and the same text as a string both export") = []
+{
+    auto out = TypeScript::toTypes<NumberAndStringTagComponent>();
+
+    check(
+        contains(out, "({ type: 2 } & Button) | ({ type: \"2\" } & SecondButton)"));
 };

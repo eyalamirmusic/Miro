@@ -37,6 +37,12 @@ Reflector&
         "Reflector does not support internally tagged unions (reflectTagged).");
 }
 
+Reflector& Reflector::beginPolymorphicAlternative(std::string_view, Options)
+{
+    throw std::logic_error(
+        "Reflector does not support externally tagged unions (reflectPolymorphic).");
+}
+
 void Reflector::markPresent() {}
 
 void Reflector::visitIntegerEnum(TypeId, const Vector<EnumEntry>&)

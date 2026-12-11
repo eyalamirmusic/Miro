@@ -5,6 +5,8 @@
 #include "Reflector.h"
 #include "TypeName.h"
 
+#include <array>
+#include <cstddef>
 #include <string_view>
 #include <variant>
 
@@ -34,6 +36,32 @@
 
 namespace Miro::Detail
 {
+
+// True when no two of `values` compare equal. Used at compile time to
+// reject a union whose alternatives share a tag: it would save fine but
+// load back as whichever alternative was registered first.
+template <typename T, std::size_t N>
+constexpr bool areAllDistinct(const std::array<T, N>& values)
+{
+    for (auto i = std::size_t {0}; i < N; ++i)
+    {
+        for (auto j = i + 1; j < N; ++j)
+        {
+            if (values[i] == values[j])
+                return false;
+        }
+    }
+
+    return true;
+}
+
+// True when every T has its own default tag, the unqualified type name.
+template <typename... Ts>
+constexpr bool haveDistinctTypeNames()
+{
+    return areAllDistinct(
+        std::array<std::string_view, sizeof...(Ts)> {typeNameOf<Ts>()...});
+}
 
 // Storage adapter for a polymorphic value. Specialize for new container
 // types (e.g. std::shared_ptr<Base>, a tagged-pointer type) to reuse
@@ -104,7 +132,9 @@ namespace Miro
 // Injected into the user's callback by reflectPolymorphic. The user
 // calls `d.alt<T>("tag")` once per alternative; dispatch happens eagerly
 // inside alt() so the user's lambda doesn't need any state machine — the
-// dispatcher locks itself after the first match.
+// dispatcher locks itself after the first match. In schema mode nothing
+// is read or written: every registered alternative is announced through
+// beginPolymorphicAlternative.
 template <typename Value>
 class PolymorphicDispatcher
 {
@@ -124,6 +154,12 @@ public:
     template <typename T>
     void alt(std::string_view tag)
     {
+        if (ref.isSchema())
+        {
+            describe<T>(tag);
+            return;
+        }
+
         if (matched)
             return;
 
@@ -154,6 +190,16 @@ public:
     bool handled() const { return matched; }
 
 private:
+    template <typename T>
+    void describe(std::string_view tag)
+    {
+        auto& child = ref.beginPolymorphicAlternative(
+            tag, Detail::childOptionsFor<T>(ref.options()));
+
+        auto probe = T {};
+        Detail::reflectValue(child, probe);
+    }
+
     Reflector& ref;
     Value& value;
     std::string loadedTag;
@@ -176,6 +222,12 @@ void reflectPolymorphic(Reflector& ref, Value& value, Callback callback)
 template <typename Base, typename... Derived>
 struct Polymorphic
 {
+    static_assert(Detail::haveDistinctTypeNames<Derived...>(),
+                  "Two alternatives of a Miro::Polymorphic<> have the same "
+                  "unqualified type name, so they would share a tag. Give the "
+                  "types different names, or write a reflect() that calls "
+                  "Miro::reflectPolymorphic with explicit tags.");
+
     OwningPointer<Base> value;
 
     Base* get() const { return value.get(); }
@@ -206,6 +258,12 @@ namespace Miro::Detail
 template <typename... Ts>
 void reflectValue(Reflector& ref, std::variant<Ts...>& value)
 {
+    static_assert(haveDistinctTypeNames<Ts...>(),
+                  "Two alternatives of a std::variant have the same unqualified "
+                  "type name, so they would share a tag. Give the types "
+                  "different names, or write a reflect() that calls "
+                  "Miro::reflectPolymorphic with explicit tags.");
+
     Miro::reflectPolymorphic(
         ref, value, [](auto& d) { (d.template alt<Ts>(typeNameOf<Ts>()), ...); });
 }

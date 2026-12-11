@@ -149,15 +149,32 @@ std::string renderZodEnumInline(const TypeNode& node)
     return out.str();
 }
 
-// One arm of a discriminated union: the discriminator narrowed to this
-// alternative's literal, intersected with the alternative's own shape.
-// z.discriminatedUnion would be tighter but needs every option to be a
-// literal ZodObject, which a $ref-style named arm isn't.
-std::string renderZodUnionArm(const TypeNode& node, const TypeNode::Variant& variant)
+// One arm of an internally tagged union: the discriminator narrowed to
+// this alternative's literal, intersected with the alternative's own
+// shape. z.discriminatedUnion would be tighter but needs every option to
+// be a literal ZodObject, which a $ref-style named arm isn't.
+std::string renderZodInternallyTaggedArm(const TypeNode& node,
+                                         const TypeNode::Variant& variant)
 {
     return "z.intersection(z.object({ " + formatPropertyKey(node.tagKey)
            + ": z.literal(" + tagLiteral(variant) + ") }), "
            + renderZod(*variant.type, /*fieldContext=*/false) + ")";
+}
+
+// `z.object({ Circle: Circle })` — one key, the tag, holding the
+// alternative.
+std::string renderZodExternallyTaggedArm(const TypeNode::Variant& variant)
+{
+    return "z.object({ " + formatPropertyKey(variant.tag) + ": "
+           + renderZod(*variant.type, /*fieldContext=*/false) + " })";
+}
+
+std::string renderZodUnionArm(const TypeNode& node, const TypeNode::Variant& variant)
+{
+    if (node.tagging == TypeNode::Tagging::External)
+        return renderZodExternallyTaggedArm(variant);
+
+    return renderZodInternallyTaggedArm(node, variant);
 }
 
 std::string renderZodUnionInline(const TypeNode& node)
@@ -323,14 +340,30 @@ std::string renderTypeEnumInline(const TypeNode& node)
     return out;
 }
 
-// `{ type: 2 } & Button` — the discriminator narrowed to this arm's
+// `({ type: 2 } & Button)` — the discriminator narrowed to this arm's
 // literal, intersected with the alternative's own shape. Narrowing on
 // the tag then works the way it does for a hand-written TS union.
+std::string renderTypeInternallyTaggedArm(const TypeNode& node,
+                                          const TypeNode::Variant& variant)
+{
+    return "({ " + formatPropertyKey(node.tagKey) + ": " + tagLiteral(variant)
+           + " } & " + renderType(*variant.type, /*fieldContext=*/false) + ")";
+}
+
+// `{ Circle: Circle }` — one key, the tag, holding the alternative.
+std::string renderTypeExternallyTaggedArm(const TypeNode::Variant& variant)
+{
+    return "{ " + formatPropertyKey(variant.tag) + ": "
+           + renderType(*variant.type, /*fieldContext=*/false) + " }";
+}
+
 std::string renderTypeUnionArm(const TypeNode& node,
                                const TypeNode::Variant& variant)
 {
-    return "{ " + formatPropertyKey(node.tagKey) + ": " + tagLiteral(variant)
-           + " } & " + renderType(*variant.type, /*fieldContext=*/false);
+    if (node.tagging == TypeNode::Tagging::External)
+        return renderTypeExternallyTaggedArm(variant);
+
+    return renderTypeInternallyTaggedArm(node, variant);
 }
 
 std::string renderTypeUnionInline(const TypeNode& node)
@@ -345,7 +378,7 @@ std::string renderTypeUnionInline(const TypeNode& node)
         if (!first)
             out += " | ";
         first = false;
-        out += "(" + renderTypeUnionArm(node, variant) + ")";
+        out += renderTypeUnionArm(node, variant);
     }
 
     // A reflect() body may write plain keys next to the discriminator;
@@ -354,6 +387,23 @@ std::string renderTypeUnionInline(const TypeNode& node)
         out = renderTypeObjectInline(node) + " & (" + out + ")";
 
     return out;
+}
+
+bool isInlineUnion(const TypeNode& node)
+{
+    return node.shape == TypeNode::Shape::Union && node.typeName.empty();
+}
+
+// `[]` binds tighter than `|` and `&`, so an inline union element needs
+// parentheses. A nullable element is already wrapped by renderType.
+std::string renderTypeArrayElement(const TypeNode& element)
+{
+    auto rendered = renderType(element, /*fieldContext=*/false);
+
+    if (isInlineUnion(element) && !element.optional)
+        return "(" + rendered + ")";
+
+    return rendered;
 }
 
 std::string renderType(const TypeNode& node, bool fieldContext)
@@ -374,7 +424,7 @@ std::string renderType(const TypeNode& node, bool fieldContext)
                 node.typeName.empty() ? renderTypeUnionInline(node) : node.typeName;
             break;
         case TypeNode::Shape::Array:
-            base = renderType(*node.inner, /*fieldContext=*/false) + "[]";
+            base = renderTypeArrayElement(*node.inner) + "[]";
             break;
         case TypeNode::Shape::Map:
             base = "Record<string, " + renderType(*node.inner, false) + ">";

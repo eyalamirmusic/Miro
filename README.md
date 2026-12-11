@@ -418,6 +418,25 @@ alternative in a one-key object naming it: `{"Circle": {"radius": 1}}`. A bare
 `std::variant<Ts...>` reflects this way out of the box, with each alternative's
 short C++ type name as the key.
 
+The exporters describe every alternative of an externally tagged union. For
+`std::variant<Circle, Square>`, TypeScript emits
+`{ Circle: Circle } | { Square: Square }`, Zod emits
+`z.union([z.object({ Circle: Circle }), z.object({ Square: Square })])`, JSON
+Schema emits a `oneOf` of objects whose one required property is the tag, and
+the C++ header emits `std::variant<Circle, Square>`. A tag that is not a
+JavaScript identifier is quoted as a property key. The generated C++ header
+declares a plain `std::variant`, which reflects with each alternative's type
+name as its tag, so custom tags do not survive into it. In the OpenAI strict
+JSON Schema dialect each arm is a closed object holding the tag key.
+
+Two alternatives of one union may not share a tag, because the second would
+never load. A `std::variant` or `Miro::Polymorphic` whose alternatives have the
+same unqualified type name (`Shapes::Circle` and `Icons::Circle` are both
+`"Circle"`) fails to compile; give the types different names, or write a
+`reflect()` that calls `Miro::reflectPolymorphic` with explicit tags. A
+hand-written callback that passes one tag to two `alt` calls is caught when the
+type is exported: the exporters throw `std::logic_error` naming the tag.
+
 **Internally tagged** (`Miro::reflectTagged`) is what Discord and most JSON APIs
 use: the discriminator is an ordinary field of the object and the active
 alternative's own fields sit beside it.
@@ -469,7 +488,10 @@ storage; it is the internally tagged sibling of `Miro::Polymorphic`.
 
 A tag may be an `int`, a string, or an enum. Enum tags go through the normal
 enum path, so they save as the enumerator's name and load from either the name
-or its numeric value. All alternatives of one union must tag with the same type.
+or its numeric value. All alternatives of one union must tag with the same type,
+and two alternatives declaring the same `miroTag` fail to compile. A
+`reflectTagged` callback that registers one tag twice is caught when the type
+is exported, as for externally tagged unions.
 
 When the tags don't belong on the alternatives — third-party types, or values
 that aren't constant expressions — call `reflectTagged` directly and register
@@ -514,7 +536,7 @@ Notes on the semantics:
 - The exporters describe an internally tagged union as a discriminated union:
   TypeScript emits `({ type: 2 } & Button) | ({ type: 3 } & SelectMenu)`, Zod a
   `z.union` of `z.literal` intersections, and JSON Schema a `oneOf` of `const`
-  tags. Externally tagged unions are still rejected by the schema walkers.
+  tags.
 
 ## The API reflection layer
 
