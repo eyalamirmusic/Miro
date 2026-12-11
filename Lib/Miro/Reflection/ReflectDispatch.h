@@ -170,12 +170,21 @@ struct IsVariant<EA::Variant<Ts...>> : std::true_type
 };
 
 // Raw JSON slots carry their structure in the value, not in the C++
-// type, so they classify as Shape::Raw. Specialized in ReflectJson.h
-// (for Miro::Json::Value and anything derived from it, e.g. Json::Any)
-// where Value is a complete type — this header only forward-declares
-// it, so it stays free of the JSON layer.
+// type, so they classify as Shape::Raw: Miro::Json::Value and anything
+// derived from it, e.g. Json::Any. The specialization sits beside the
+// primary so no translation unit can instantiate shapeOf without it
+// (one that did would classify Json::Value as Primitive, an ODR clash
+// the linker settles by picking a weak copy). is_base_of needs only the
+// derived type complete, so the forward-declared Value is enough and
+// this header stays free of the JSON layer.
 template <typename T, typename = void>
 struct IsRawJson : std::false_type
+{
+};
+
+template <typename T>
+struct IsRawJson<T, std::enable_if_t<std::is_base_of_v<Json::Value, T>>>
+    : std::true_type
 {
 };
 
