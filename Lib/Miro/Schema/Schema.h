@@ -12,8 +12,9 @@ namespace Miro::Schema
 // The flavour of JSON Schema formatJsonSchema emits. A default-
 // constructed Dialect is the library's historical output (standard()):
 // "nullable": true on optional slots, optional and omittable fields
-// left out of "required", open objects, and tagged unions as a oneOf of
-// allOf [tag constraint, arm].
+// left out of "required", open objects, internally tagged unions as a
+// oneOf of allOf [tag constraint, arm], and externally tagged unions as
+// a oneOf of objects whose one key is the tag.
 //
 // openAiStrict() targets OpenAI function calling / structured outputs
 // in strict mode: every object closed, every property required (an
@@ -39,12 +40,15 @@ struct Dialect
     enum class UnionStyle
     {
         // oneOf of allOf [{tag: const}, arm], shared plain fields as an
-        // outer allOf.
+        // outer allOf. An externally tagged arm is an object whose one
+        // required key is the tag.
         OneOf,
 
         // anyOf of one object per arm, holding the tag as a single-value
-        // enum, the shared plain fields and the arm's own fields. No
-        // allOf, so it composes with closedObjects.
+        // enum, the shared plain fields and the arm's own fields. An
+        // externally tagged arm holds the shared plain fields and the tag
+        // as a key whose value is the alternative. No allOf, so it
+        // composes with closedObjects.
         AnyOf,
     };
 

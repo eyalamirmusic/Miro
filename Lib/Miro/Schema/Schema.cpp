@@ -421,10 +421,33 @@ private:
         return out;
     }
 
+    // `{"type": "object", "properties": {"Circle": ...}, "required":
+    // ["Circle"]}` — one key, the tag, holding the alternative.
+    JSON externallyTaggedArm(const TypeNode::Variant& variant,
+                             const std::string& path) const
+    {
+        auto props = Json::Object {};
+        auto required = Json::Array {};
+        addExternalTag(variant, path, props, required);
+        return objectFrom(std::move(props), std::move(required));
+    }
+
+    void addExternalTag(const TypeNode::Variant& variant,
+                        const std::string& path,
+                        Json::Object& props,
+                        Json::Array& required) const
+    {
+        props[variant.tag] = slot(*variant.type, fieldPath(path, variant.tag));
+        addRequired(required, variant.tag);
+    }
+
     JSON oneOfArm(const TypeNode& node,
                   const TypeNode::Variant& variant,
                   const std::string& path) const
     {
+        if (node.tagging == TypeNode::Tagging::External)
+            return externallyTaggedArm(variant, path);
+
         auto parts = Json::Array {};
         parts.emplace_back(tagConstraint(node, variant));
         parts.emplace_back(slot(*variant.type, path));
@@ -435,10 +458,11 @@ private:
         return out;
     }
 
-    // A discriminated union is a oneOf over "tag pinned to this
-    // literal, and the alternative's own body". Plain keys the same
-    // reflect() body wrote next to the discriminator apply to every
-    // arm, so they join as an outer allOf.
+    // A union is a oneOf over its arms. An internally tagged arm is "tag
+    // pinned to this literal, and the alternative's own body"; an
+    // externally tagged arm is an object with the tag as its one key.
+    // Plain keys the same reflect() body wrote beside the union apply to
+    // every arm, so they join as an outer allOf.
     JSON oneOfUnionBody(const TypeNode& node, const std::string& path) const
     {
         auto arms = Json::Array {};
@@ -503,10 +527,28 @@ private:
         return out;
     }
 
+    // An externally tagged arm needs no flattening: its one key holds
+    // the alternative whatever its shape, beside the shared plain fields.
+    JSON externallyTaggedFlatArm(const TypeNode& node,
+                                 const TypeNode::Variant& variant,
+                                 const std::string& path) const
+    {
+        auto props = Json::Object {};
+        auto required = Json::Array {};
+
+        addProperties(node.fields, path, props, required);
+        addExternalTag(variant, path, props, required);
+
+        return objectFrom(std::move(props), std::move(required));
+    }
+
     JSON flatArm(const TypeNode& node,
                  const TypeNode::Variant& variant,
                  const std::string& path) const
     {
+        if (node.tagging == TypeNode::Tagging::External)
+            return externallyTaggedFlatArm(node, variant, path);
+
         auto& body = bodyOf(*variant.type);
 
         if (body.shape != TypeNode::Shape::Object)

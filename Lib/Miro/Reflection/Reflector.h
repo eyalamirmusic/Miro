@@ -548,12 +548,11 @@ public:
     virtual void setArrayBounds(std::size_t /*min*/, std::size_t /*max*/) {}
 
     // Gate called by reflectPolymorphic before it starts dispatching.
-    // Data-walking reflectors (Json, Xml) override with a no-op; schema-
-    // mode walkers (TypeReflector for Schema/TypeScript) keep the
-    // default, which throws — emitting a partial shape from a default-
-    // constructed polymorphic value would silently mislead callers, so
-    // we surface the misuse immediately. `context` identifies the call
-    // site for the error message.
+    // The data walkers (Json, Xml) and TypeReflector, which describes
+    // every alternative through beginPolymorphicAlternative, override it
+    // with a no-op. Any other reflector keeps the default, which throws
+    // std::logic_error, so it fails instead of describing one arm as the
+    // whole union. `context` names the call site in the error message.
     virtual void requirePolymorphicSupport(std::string_view context);
 
     // Schema-mode hook for internally tagged unions (reflectTagged).
@@ -568,6 +567,14 @@ public:
     virtual Reflector& beginTaggedAlternative(std::string_view tagKey,
                                               const TagLiteral& tag,
                                               Options childOpts);
+
+    // Schema-mode hook for externally tagged unions (reflectPolymorphic,
+    // `{"Circle": {...}}`). In schema mode the dispatcher calls it once
+    // per registered alternative and reflects that alternative's body
+    // into the returned child slot; `tag` is the key naming the arm. The
+    // default throws std::logic_error, like beginTaggedAlternative.
+    virtual Reflector& beginPolymorphicAlternative(std::string_view tag,
+                                                   Options childOpts);
 
 protected:
     Options opts;

@@ -5,6 +5,8 @@
 
 #include <concepts>
 #include <map>
+#include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
@@ -146,15 +148,46 @@ Reflector& TypeReflector::beginTaggedAlternative(std::string_view tagKey,
                                                  const TagLiteral& tag,
                                                  Options childOpts)
 {
+    throwIfTagIsRepeated(tag.text, tag.isString);
+
     // The slot was committed as an Object by the constructor (a tagged
     // union is an object on the wire); the first alternative promotes
     // it. Any plain fields the same reflect() body already wrote stay
     // in `fields` and renderers intersect them with the arms.
     node.shape = TypeNode::Shape::Union;
+    node.tagging = TypeNode::Tagging::Internal;
     node.tagKey = std::string {tagKey};
 
     node.variants.add(
         TypeNode::Variant {tag.text, tag.isString, EA::makeOwned<TypeNode>()});
+
+    return spawnChild(*node.variants.back().type, childOpts);
+}
+
+void TypeReflector::throwIfTagIsRepeated(std::string_view tag,
+                                         bool tagIsString) const
+{
+    for (auto& variant: node.variants)
+    {
+        if (variant.tag == tag && variant.tagIsString == tagIsString)
+        {
+            throw std::logic_error("Two alternatives of one union share the tag \""
+                                   + std::string {tag}
+                                   + "\"; give each alternative its own tag.");
+        }
+    }
+}
+
+Reflector& TypeReflector::beginPolymorphicAlternative(std::string_view tag,
+                                                      Options childOpts)
+{
+    throwIfTagIsRepeated(tag, /*tagIsString=*/true);
+
+    node.shape = TypeNode::Shape::Union;
+    node.tagging = TypeNode::Tagging::External;
+
+    node.variants.add(TypeNode::Variant {
+        std::string {tag}, /*tagIsString=*/true, EA::makeOwned<TypeNode>()});
 
     return spawnChild(*node.variants.back().type, childOpts);
 }
