@@ -79,6 +79,14 @@ jobs:
               -DANDROID_PLATFORM=android-24
             build_only: true
 
+          # WebAssembly through the newest emsdk. emcmake points CMake at
+          # Emscripten's toolchain file, which runs the test binaries under
+          # Node as the cross-compiling emulator, so ctest runs them as-is.
+          - name: Web (Emscripten)
+            os: ubuntu-latest
+            emscripten: true
+            cmake_wrapper: emcmake
+
     steps:
       - uses: actions/checkout@v4
 
@@ -88,6 +96,12 @@ jobs:
       - name: Setup MSVC
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup Emscripten
+        if: matrix.emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
 
       # The clang-cl that ships inside Visual Studio, not whichever one is first
       # on PATH. The image's standalone LLVM moves on its own schedule, and an
@@ -115,7 +129,7 @@ jobs:
 
       - name: Configure
         run: >
-          cmake -B build
+          ${{ matrix.cmake_wrapper }} cmake -B build
           -G ${{ matrix.generator || 'Ninja' }}
           ${{ matrix.generator == 'Xcode' && ' ' || '-DCMAKE_BUILD_TYPE=Release' }}
           ${{ matrix.cmake_configure_args }}

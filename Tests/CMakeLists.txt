@@ -1,5 +1,15 @@
 set(CMAKE_FOLDER Tests)
 
+# The test runners execute under Node (CMake's emulator for Emscripten).
+# Give them a roomier fixed heap than the 16 MB default (growth is slow
+# with pthreads) and the host file system, so the codegen tests can write
+# and read real files. A test that blocks on a worker can't wait for the
+# lazy thread start, so a few workers are started up front.
+if (EMSCRIPTEN)
+    add_link_options(-sINITIAL_MEMORY=64MB -sNODERAWFS=1
+            -sPTHREAD_POOL_SIZE=4)
+endif ()
+
 find_package(NanoTest REQUIRED)
 
 nano_add_executable(MiroTests SOURCES
