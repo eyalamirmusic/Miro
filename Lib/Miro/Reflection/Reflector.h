@@ -537,9 +537,28 @@ public:
     // Iteration helpers — only meaningful inside an Array / Map slot.
     // Default to "empty" so reflectors with nothing useful to report
     // (e.g. SchemaReflector) need not override.
+    // Called on a load when Miro refuses the value this slot holds, such
+    // as 1000 for a std::int8_t field. The field keeps its prior value.
+    // The default ignores it; a reflector that reports problems hears of
+    // the refusals it can't see itself here.
+    virtual void reportRefusedValue() {}
+
     virtual std::size_t arraySize() const { return 0; }
     virtual void resizeArray(std::size_t /*newSize*/) {}
     virtual Vector<std::string> mapKeys() const { return {}; }
+
+    // Asked on a load before a container allocates for its stored
+    // elements: a vector before it resizes, a map before it adds its
+    // entries, an OwningPointer before it creates its object. Returning
+    // false leaves the container as it was. A binary format can store an
+    // element in one byte that becomes kilobytes in memory, so a
+    // reflector reading untrusted data refuses here to cap a load's
+    // memory. The default approves everything.
+    virtual bool approveElementAllocation(std::size_t /*elementCount*/,
+                                          std::size_t /*elementSizeInBytes*/)
+    {
+        return true;
+    }
 
     // Schema hint for fixed-size arrays. Called from the std::array /
     // EA::Array dispatcher with the compile-time N as both min and max.
