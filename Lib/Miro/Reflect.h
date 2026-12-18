@@ -12,6 +12,7 @@
 #include "Reflection/JsonReflector.h"
 #include "Reflection/Omittable.h"
 #include "Reflection/ReflectContainers.h"
+#include "Reflection/ReflectPacked.h"
 #include "Reflection/ReflectDispatch.h"
 #include "Reflection/ReflectEnum.h"
 #include "Reflection/ReflectJson.h"
