@@ -1,5 +1,6 @@
 find_package(EADataStructures REQUIRED)
 find_package(ResEmbed REQUIRED)
+find_package(ESIMD REQUIRED)
 
 set(CMAKE_FOLDER Miro)
 
@@ -15,6 +16,7 @@ add_library(Miro STATIC
     Miro/JSON/Number.cpp
     Miro/JSON/Parser.cpp
     Miro/JSON/Printer.cpp
+    Miro/JSON/StringScan.cpp
     Miro/OpenAI/OpenAI.cpp
     Miro/XML/Xml.cpp
     Miro/XML/Parser.cpp
@@ -35,7 +37,7 @@ target_include_directories(Miro PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 target_compile_options(Miro PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/Zc:preprocessor>)
 target_link_libraries(Miro
     PUBLIC ea_data_structures
-    PRIVATE miro_warnings)
+    PRIVATE miro_warnings ESIMD)
 
 res_embed_add(Miro
     FILES Miro/TypeScript/Resources/BridgeRuntime.ts

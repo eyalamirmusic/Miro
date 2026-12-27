@@ -1,5 +1,6 @@
 #include "Json.h"
 #include "Number.h"
+#include "StringScan.h"
 
 #include <charconv>
 #include <cmath>
@@ -14,52 +15,128 @@ void printTo(std::string& output,
              const PrintOptions& options,
              int depth);
 
-void printString(std::string& output, const std::string& str)
+// A quote, a backslash or a control byte below 0x20 can't go out verbatim
+// inside a JSON string. Bytes from 0x7F up all can.
+static bool needsEscape(char c)
 {
-    output += '"';
+    return static_cast<unsigned char>(c) < 0x20 || c == '"' || c == '\\';
+}
 
-    for (auto c: str)
+// The bytes that needsEscape(), for the scans in StringScan.h.
+struct EscapedBytes
+{
+    static bool contains(char c) { return needsEscape(c); }
+
+    static bool anyIn(Detail::ByteWord word)
     {
-        switch (c)
+        return word.hasBelow(0x20) || word.has('"') || word.has('\\');
+    }
+
+    static constexpr auto byteClass = esimd::anyOf('"', '\\') | esimd::below(0x20);
+};
+
+// c must be a byte that needsEscape().
+static void printEscape(std::string& output, char c)
+{
+    switch (c)
+    {
+        case '"':
+            output += "\\\"";
+            break;
+        case '\\':
+            output += "\\\\";
+            break;
+        case '\b':
+            output += "\\b";
+            break;
+        case '\f':
+            output += "\\f";
+            break;
+        case '\n':
+            output += "\\n";
+            break;
+        case '\r':
+            output += "\\r";
+            break;
+        case '\t':
+            output += "\\t";
+            break;
+        default:
         {
-            case '"':
-                output += "\\\"";
-                break;
-            case '\\':
-                output += "\\\\";
-                break;
-            case '\b':
-                output += "\\b";
-                break;
-            case '\f':
-                output += "\\f";
-                break;
-            case '\n':
-                output += "\\n";
-                break;
-            case '\r':
-                output += "\\r";
-                break;
-            case '\t':
-                output += "\\t";
-                break;
-            default:
-                if (static_cast<unsigned char>(c) < 0x20)
-                {
-                    auto buf = Miro::Array<char, 8> {};
-                    std::snprintf(
-                        buf.data(),
-                        static_cast<std::size_t>(buf.size()),
-                        "\\u%04x",
-                        static_cast<unsigned>(static_cast<unsigned char>(c)));
-                    output += buf.data();
-                }
-                else
-                {
-                    output += c;
-                }
+            auto buf = Miro::Array<char, 8> {};
+            std::snprintf(buf.data(),
+                          static_cast<std::size_t>(buf.size()),
+                          "\\u%04x",
+                          static_cast<unsigned>(static_cast<unsigned char>(c)));
+            output += buf.data();
         }
     }
+}
+
+static void printBytes(std::string& output, const std::string& str)
+{
+    for (auto c: str)
+    {
+        if (needsEscape(c))
+            printEscape(output, c);
+        else
+            output += c;
+    }
+}
+
+// findEscape(begin, end) gives the first byte that needs escaping, or end.
+template <typename FindEscape>
+static void
+    printRuns(std::string& output, const std::string& str, FindEscape findEscape)
+{
+    auto* current = str.data();
+    auto* end = current + str.size();
+
+    while (current != end)
+    {
+        auto* next = findEscape(current, end);
+        output.append(current, static_cast<std::size_t>(next - current));
+
+        if (next == end)
+            break;
+
+        printEscape(output, *next);
+        current = next + 1;
+    }
+}
+
+static void printShortRuns(std::string& output, const std::string& str)
+{
+    printRuns(output,
+              str,
+              [](const char* begin, const char* end)
+              { return Detail::findNearStringBreak(begin, end, EscapedBytes {}); });
+}
+
+// Out of line, to keep the code that every short string runs through small.
+MIRO_NOINLINE static void printLongRuns(std::string& output, const std::string& str)
+{
+    printRuns(output,
+              str,
+              [](const char* begin, const char* end)
+              { return Detail::findStringBreak(begin, end, EscapedBytes {}); });
+}
+
+void printString(std::string& output, const std::string& str)
+{
+    // Up to this size (keys like "id" and "name"), an append() per run
+    // doesn't pay for itself: with a cutoff of 3, pretty-printed records
+    // were 7% slower than byte by byte (gcc on an M1 Max, measured).
+    constexpr auto tinySize = std::size_t {5};
+
+    output += '"';
+
+    if (str.size() <= tinySize)
+        printBytes(output, str);
+    else if (Detail::isNearScanFaster(str.size()))
+        printShortRuns(output, str);
+    else
+        printLongRuns(output, str);
 
     output += '"';
 }
