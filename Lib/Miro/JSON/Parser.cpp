@@ -1,11 +1,25 @@
 #include "Json.h"
 #include "Number.h"
+#include "StringScan.h"
 
 #include <charconv>
 #include <optional>
 
 namespace Miro::Json
 {
+
+// The bytes that end a clean run of a string, for the scan in StringScan.h.
+struct StringBreaks
+{
+    static bool contains(char c) { return c == '"' || c == '\\'; }
+
+    static bool anyIn(Detail::ByteWord word)
+    {
+        return word.has('"') || word.has('\\');
+    }
+
+    static constexpr auto byteClass = esimd::anyOf('"', '\\');
+};
 
 class Parser
 {
@@ -470,8 +484,7 @@ private:
 
     void skipToStringBreak()
     {
-        while (pos < end && *pos != '"' && *pos != '\\')
-            ++pos;
+        pos = Detail::findStringBreak(pos, end, StringBreaks {});
     }
 
     std::ptrdiff_t remaining() const { return end - pos; }

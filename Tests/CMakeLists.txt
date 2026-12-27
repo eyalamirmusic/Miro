@@ -15,6 +15,8 @@ find_package(NanoTest REQUIRED)
 nano_add_executable(MiroTests SOURCES
         JsonTests.cpp
         JsonUnicodeEscapeTests.cpp
+        JsonPrintStringTests.cpp
+        JsonStringScanTests.cpp
         JsonAccessTests.cpp
         UnicodeTests.cpp
         JsonNumberTests.cpp
